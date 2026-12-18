@@ -1,7 +1,7 @@
 import json
+from hashlib import sha256
 
 import streamlit as st
-from langchain.schema import output_parser
 from langchain_community.document_loaders import UnstructuredFileLoader
 from langchain_community.retrievers import WikipediaRetriever
 from langchain_core.callbacks import StreamingStdOutCallbackHandler
@@ -13,7 +13,11 @@ from langchain_text_splitters import CharacterTextSplitter
 
 class JsonOutputParser(BaseOutputParser):
     def parse(self, text):
-        text = text.replace("```", "").replace("json", "")
+        text = text.strip()
+        if len(text) >= 6 and text.startswith("```") and text.endswith("```"):
+            text = text[3:-3].strip()
+            if text[:4].lower() == "json":
+                text = text[4:]
         return json.loads(text)
 
 
@@ -218,11 +222,17 @@ def split_file(file):
     return docs
 
 
-@st.cache_data(show_spinner="Making quiz...")
-def run_quiz_chain(_docs, topic):
-    chain = {"context": questions_chain} | formatting_chain | output_parser
-    return chain.invoke(_docs)
-
+def run_quiz_chain(docs, source_kind, label):
+    fingerprint = sha256(format_docs(docs).encode("utf-8")).hexdigest()
+    key = (source_kind, label, fingerprint)
+    cached = st.session_state.get("quiz_result")
+    if cached is not None and cached[0] == key:
+        return cached[1]
+    with st.spinner("Making quiz..."):
+        chain = {"context": questions_chain} | formatting_chain | output_parser
+        result = chain.invoke(docs)
+    st.session_state["quiz_result"] = (key, result)
+    return result
 
 @st.cache_data(show_spinner="Searching Wikipedia...")
 def wiki_search(term):
@@ -269,7 +279,7 @@ if not docs:
     """
     )
 else:
-    response = run_quiz_chain(docs, topic if topic else file.name)
+    response = run_quiz_chain(docs, choice, topic if topic else file.name)
     with st.form("questions_form"):
         st.write(response)
         question_index = 0
