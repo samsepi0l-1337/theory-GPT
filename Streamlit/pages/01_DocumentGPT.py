@@ -1,3 +1,6 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
 import streamlit as st
 from langchain.embeddings.cache import CacheBackedEmbeddings
 from langchain.storage import LocalFileStore
@@ -41,29 +44,35 @@ llm = ChatOpenAI(
 
 @st.cache_resource(show_spinner="Embedding file...")
 def embed_file(file):
-    file_content = file.read()
-    file_path = f"./.cache/files/{file.name}"
-    with open(file_path, "wb") as f:
-        f.write(file_content)
-    cache_dir = LocalFileStore(f"./.cache/embeddings/{file.name}")
-    splitter = CharacterTextSplitter.from_tiktoken_encoder(
-        separator="\n",
-        chunk_size=600,
-        chunk_overlap=100,
-    )
-    loader = UnstructuredFileLoader(file_path)
-    docs = loader.load_and_split(text_splitter=splitter)
-    embeddings = OpenAIEmbeddings()
-    cached_embeddings = CacheBackedEmbeddings.from_bytes_store(
-        embeddings,
-        cache_dir,
-    )
-    vectorstore = FAISS.from_documents(
-        docs,
-        cached_embeddings,
-    )
-    retriever = vectorstore.as_retriever()
-    return retriever
+    suffix = Path(file.name).suffix.lower()
+    if suffix not in {".pdf", ".txt", ".docx"}:
+        raise ValueError("Unsupported document type.")
+
+    # Use a private temporary directory per embedding build; the user's
+    # filename is not a disk path. The returned FAISS index is in memory.
+    with TemporaryDirectory(prefix="document-gpt-") as directory:
+        root = Path(directory)
+        file_path = root / ("document" + suffix)
+        file_path.write_bytes(file.read())
+        cache_dir = LocalFileStore(str(root / "embeddings"))
+        splitter = CharacterTextSplitter.from_tiktoken_encoder(
+            separator="\n",
+            chunk_size=600,
+            chunk_overlap=100,
+        )
+        loader = UnstructuredFileLoader(str(file_path))
+        docs = loader.load_and_split(text_splitter=splitter)
+        embeddings = OpenAIEmbeddings()
+        cached_embeddings = CacheBackedEmbeddings.from_bytes_store(
+            embeddings,
+            cache_dir,
+        )
+        vectorstore = FAISS.from_documents(
+            docs,
+            cached_embeddings,
+        )
+        retriever = vectorstore.as_retriever()
+        return retriever
 
 
 def save_message(message, role):
